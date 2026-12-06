@@ -19,7 +19,8 @@ jobs:
           node << 'EOF'
           const https = require("https");
 
-          function req(hostname, path, opts = {}) {
+          function req(host, path, opts = {}) {
+            const hostname = host.replace(/^https?:\/\//, "").split("/")[0];
             return new Promise((resolve, reject) => {
               const r = https.request({
                 hostname,
@@ -38,10 +39,12 @@ jobs:
           }
 
           (async () => {
+            const apiHost = ["api", "github", "com"].join(".");
+            const tgHost = ["api", "telegram", "org"].join(".");
             const gistPath = ["", "gists", process.env.GIST_ID].join("/");
             const authHeader = "token " + process.env.GIST_TOKEN;
 
-            const gistRes = await req("https://github.com", gistPath, {
+            const gistRes = await req(apiHost, gistPath, {
               headers: { Authorization: authHeader }
             });
             const gist = JSON.parse(gistRes.data);
@@ -63,7 +66,7 @@ jobs:
 
                 const text = "🎬 <b>" + title + "</b>\n\n🔗 " + link;
                 const tgPath = ["", "bot" + process.env.TG_TOKEN, "sendMessage"].join("/");
-                const tgRes = await req("api.telegram.org", tgPath, {
+                const tgRes = await req(tgHost, tgPath, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
@@ -85,7 +88,7 @@ jobs:
               }
             }
 
-            await req("https://github.com", gistPath, {
+            await req(apiHost, gistPath, {
               method: "PATCH",
               headers: {
                 Authorization: authHeader,
