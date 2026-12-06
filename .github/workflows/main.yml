@@ -26,8 +26,12 @@ jobs:
                 hostname,
                 path,
                 method: opts.method || "GET",
-                headers: { "User-Agent": "rss-bot", ...(opts.headers || {}) }
+                headers: { "User-Agent": "Mozilla/5.0", ...(opts.headers || {}) }
               }, res => {
+                if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                  const next = new URL(res.headers.location, "https://" + hostname + path);
+                  return resolve(req(next.hostname, next.pathname + next.search, opts));
+                }
                 let data = "";
                 res.on("data", c => data += c);
                 res.on("end", () => resolve({ status: res.statusCode, data }));
@@ -52,7 +56,24 @@ jobs:
               .trim();
           }
 
-          async function sendTelegramWithRetry(tgHost, tgPath, payload) {
+          async function getArticleImage(articleUrl, itemXml) {
+            const enclosure = (itemXml.match(/<enclosure[^>]+url=["']([^"']+)["']/i) || [])[1]
+              || (itemXml.match(/<media:content[^>]+url=["']([^"']+)["']/i) || [])[1]
+              || (itemXml.match(/<img[^>]+src=["']([^"']+)["']/i) || [])[1];
+            if (enclosure) return enclosure.replace("_tn.", "_large.").replace("_small.", "_large.");
+
+            try {
+              const u = new URL(articleUrl);
+              const page = await req(u.hostname, u.pathname + u.search);
+              const ogImg = (page.data.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) || [])[1]
+                || (page.data.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) || [])[1];
+              if (ogImg) return ogImg.replace("_tn.", "_large.").replace("_small.", "_large.");
+            } catch (e) {}
+            return null;
+          }
+
+          async function sendTelegramWithRetry(tgHost, method, tgToken, payload) {
+            const tgPath = ["", "bot" + tgToken, method].join("/");
             while (true) {
               const res = await req(tgHost, tgPath, {
                 method: "POST",
@@ -93,8 +114,6 @@ jobs:
               for (const feedUrl of feeds) {
                 const u = new URL(feedUrl);
                 const xmlRes = await req(u.hostname, u.pathname + u.search);
-                const channelBlock = xmlRes.data.split("<item>")[0] || "";
-                const feedName = cleanHtml((channelBlock.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1]) || "Blu-ray.com - Blu-ray Disc news";
                 const items = [...xmlRes.data.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => m[1]).reverse();
                 sent[feedUrl] = sent[feedUrl] || [];
 
@@ -107,18 +126,41 @@ jobs:
 
                   if (!guid || sent[feedUrl].includes(guid)) continue;
 
-                  const text =
-                    "<b>Post Title</b>\n" + title + "\n\n" +
-                    "<b>Main Content/Summary</b>\n" + summary + "\n\n" +
-                    "<b>Link to Full Post</b>\n" + link + "\n\n" +
-                    "<b>Source/Feed Name</b>\n" + feedName;
+                  let caption =
+                    "<b>" + title + "</b>\n\n" +
+                    summary + "\n\n" +
+                    link;
 
-                  const tgPath = ["", "bot" + tgToken, "sendMessage"].join("/");
-                  await sendTelegramWithRetry(tgHost, tgPath, {
-                    chat_id: tgChatId,
-                    text,
-                    parse_mode: "HTML"
-                  });
+                  if (caption.length > 1020) {
+                    const maxSummary = 1020 - ("<b>" + title + "</b>\n\n...\n\n" + link).length;
+                    caption = "<b>" + title + "</b>\n\n" + summary.slice(0, Math.max(100, maxSummary)).trim() + "...\n\n" + link;
+                  }
+
+                  const photoUrl = await getArticleImage(link, item);
+
+                  if (photoUrl) {
+                    try {
+                      await sendTelegramWithRetry(tgHost, "sendPhoto", tgToken, {
+                        chat_id: tgChatId,
+                        photo: photoUrl,
+                        caption,
+                        parse_mode: "HTML"
+                      });
+                    } catch (photoErr) {
+                      console.log("Photo failed, falling back to text:", photoErr.message);
+                      await sendTelegramWithRetry(tgHost, "sendMessage", tgToken, {
+                        chat_id: tgChatId,
+                        text: caption,
+                        parse_mode: "HTML"
+                      });
+                    }
+                  } else {
+                    await sendTelegramWithRetry(tgHost, "sendMessage", tgToken, {
+                      chat_id: tgChatId,
+                      text: caption,
+                      parse_mode: "HTML"
+                    });
+                  }
 
                   sent[feedUrl].push(guid);
                   console.log("Sent:", title);
