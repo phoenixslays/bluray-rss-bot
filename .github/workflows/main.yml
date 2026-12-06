@@ -1,50 +1,95 @@
 name: send feeds to bot
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
 
 jobs:
-  all:
+  run:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-
-      - name: Install Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: 18
-
-      - uses: pnpm/action-setup@v2
-        name: Install pnpm
-        id: pnpm-install
-        with:
-          run_install: false
-
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: |
-          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
-
-      - uses: actions/cache@v3
-        name: Setup pnpm cache
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-
-      - name: Install dependencies
-        run: pnpm install
-
-      - env:
+      - name: Check Blu-ray RSS and send to Telegram
+        env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          TIMEZONE: ${{ secrets.TIMEZONE }}
-          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
           GIST_ID: ${{ secrets.GIST_ID }}
-        run: pnpm run start
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+        run: |
+          node -e '
+          const https = require("https");
+
+          function req(url, opts = {}) {
+            return new Promise((resolve, reject) => {
+              const u = new URL(url);
+              const r = https.request({
+                hostname: u.hostname,
+                path: u.pathname + u.search,
+                method: opts.method || "GET",
+                headers: { "User-Agent": "rss-bot", ...(opts.headers || {}) }
+              }, res => {
+                let data = "";
+                res.on("data", c => data += c);
+                res.on("end", () => resolve({ status: res.statusCode, data }));
+              });
+              r.on("error", reject);
+              if (opts.body) r.write(opts.body);
+              r.end();
+            });
+          }
+
+          (async () => {
+            const gistRes = await req(`https://github.com{process.env.GIST_ID}`, {
+              headers: { Authorization: `token ${process.env.GIST_TOKEN}` }
+            });
+            const gist = JSON.parse(gistRes.data);
+            const feeds = gist.files["feeds.txt"].content.split("\n").map(s => s.trim()).filter(Boolean);
+            const sent = JSON.parse(gist.files["sent.json"]?.content || "{}");
+
+            for (const feedUrl of feeds) {
+              const xmlRes = await req(feedUrl);
+              const items = [...xmlRes.data.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => m[1]).reverse();
+              sent[feedUrl] = sent[feedUrl] || [];
+
+              for (const item of items) {
+                const title = (item.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1]?.trim();
+                const link = (item.match(/<link>([\s\S]*?)<\/link>/) || [])[1]?.trim();
+                const guid = (item.match(/<guid[^>]*>([\s\S]*?)<\/guid>/) || [])[1]?.trim() || link;
+
+                if (!guid || sent[feedUrl].includes(guid)) continue;
+
+                const text = `🎬 <b>${title}</b>\n\n🔗 ${link}`;
+                const tgRes = await req(`https://telegram.org{process.env.TG_TOKEN}/sendMessage`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    chat_id: process.env.TG_CHAT_ID,
+                    text,
+                    parse_mode: "HTML"
+                  })
+                });
+
+                const tgData = JSON.parse(tgRes.data);
+                if (!tgData.ok) {
+                  console.error("Telegram Error:", tgData);
+                  process.exit(1);
+                }
+
+                sent[feedUrl].push(guid);
+                console.log("Sent:", title);
+                await new Promise(r => setTimeout(r, 1500));
+              }
+            }
+
+            await req(`https://github.com{process.env.GIST_ID}`, {
+              method: "PATCH",
+              headers: {
+                Authorization: `token ${process.env.GIST_TOKEN}`,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({
+                files: { "sent.json": { content: JSON.stringify(sent, null, 2) } }
+              })
+            });
+          })();
+          '
