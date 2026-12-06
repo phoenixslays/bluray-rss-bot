@@ -38,6 +38,38 @@ jobs:
             });
           }
 
+          function cleanHtml(str) {
+            return (str || "")
+              .replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '<a href="$1">$2</a>')
+              .replace(/<(?!\/?a(?:\s|>))[^>]+>/gi, "")
+              .replace(/&amp;/g, "&")
+              .replace(/&quot;/g, '"')
+              .replace(/&#039;|&apos;/g, "'")
+              .replace(/&lt;/g, "<")
+              .replace(/&gt;/g, ">")
+              .replace(/\n{3,}/g, "\n\n")
+              .trim();
+          }
+
+          async function sendTelegramWithRetry(tgHost, tgPath, payload) {
+            while (true) {
+              const res = await req(tgHost, tgPath, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+              });
+              const data = JSON.parse(res.data);
+              if (data.ok) return data;
+              if (data.error_code === 429 && data.parameters?.retry_after) {
+                const waitSec = data.parameters.retry_after + 2;
+                console.log("Rate limited by Telegram. Waiting " + waitSec + "s...");
+                await new Promise(r => setTimeout(r, waitSec * 1000));
+                continue;
+              }
+              throw new Error("Telegram Error: " + JSON.stringify(data));
+            }
+          }
+
           (async () => {
             const tgToken = (process.env.TG_TOKEN || "").trim();
             const tgChatId = (process.env.TG_CHAT_ID || "").trim();
@@ -56,52 +88,53 @@ jobs:
             const feeds = gist.files["feeds.txt"].content.split("\n").map(s => s.trim()).filter(Boolean);
             const sent = JSON.parse(gist.files["sent.json"]?.content || "{}");
 
-            for (const feedUrl of feeds) {
-              const u = new URL(feedUrl);
-              const xmlRes = await req(u.hostname, u.pathname + u.search);
-              const items = [...xmlRes.data.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => m[1]).reverse();
-              sent[feedUrl] = sent[feedUrl] || [];
+            try {
+              for (const feedUrl of feeds) {
+                const u = new URL(feedUrl);
+                const xmlRes = await req(u.hostname, u.pathname + u.search);
+                const channelBlock = xmlRes.data.split("<item>")[0] || "";
+                const feedName = cleanHtml((channelBlock.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1]) || "Blu-ray.com - Blu-ray Disc news";
+                const items = [...xmlRes.data.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => m[1]).reverse();
+                sent[feedUrl] = sent[feedUrl] || [];
 
-              for (const item of items) {
-                const title = (item.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1]?.trim();
-                const link = (item.match(/<link>([\s\S]*?)<\/link>/) || [])[1]?.trim();
-                const guid = (item.match(/<guid[^>]*>([\s\S]*?)<\/guid>/) || [])[1]?.trim() || link;
+                for (const item of items) {
+                  const title = cleanHtml((item.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1]);
+                  const rawDesc = (item.match(/<description>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/description>/) || [])[1];
+                  const summary = cleanHtml(rawDesc);
+                  const link = (item.match(/<link>([\s\S]*?)<\/link>/) || [])[1]?.trim();
+                  const guid = (item.match(/<guid[^>]*>([\s\S]*?)<\/guid>/) || [])[1]?.trim() || link;
 
-                if (!guid || sent[feedUrl].includes(guid)) continue;
+                  if (!guid || sent[feedUrl].includes(guid)) continue;
 
-                const text = "🎬 <b>" + title + "</b>\n\n🔗 " + link;
-                const tgPath = ["", "bot" + tgToken, "sendMessage"].join("/");
-                const tgRes = await req(tgHost, tgPath, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
+                  const text =
+                    "<b>Post Title</b>\n" + title + "\n\n" +
+                    "<b>Main Content/Summary</b>\n" + summary + "\n\n" +
+                    "<b>Link to Full Post</b>\n" + link + "\n\n" +
+                    "<b>Source/Feed Name</b>\n" + feedName;
+
+                  const tgPath = ["", "bot" + tgToken, "sendMessage"].join("/");
+                  await sendTelegramWithRetry(tgHost, tgPath, {
                     chat_id: tgChatId,
                     text,
                     parse_mode: "HTML"
-                  })
-                });
+                  });
 
-                const tgData = JSON.parse(tgRes.data);
-                if (!tgData.ok) {
-                  console.error("Telegram Error:", tgData);
-                  process.exit(1);
+                  sent[feedUrl].push(guid);
+                  console.log("Sent:", title);
+                  await new Promise(r => setTimeout(r, 3200));
                 }
-
-                sent[feedUrl].push(guid);
-                console.log("Sent:", title);
-                await new Promise(r => setTimeout(r, 1500));
               }
+            } finally {
+              await req(apiHost, gistPath, {
+                method: "PATCH",
+                headers: {
+                  Authorization: authHeader,
+                  "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                  files: { "sent.json": { content: JSON.stringify(sent, null, 2) } }
+                })
+              });
             }
-
-            await req(apiHost, gistPath, {
-              method: "PATCH",
-              headers: {
-                Authorization: authHeader,
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify({
-                files: { "sent.json": { content: JSON.stringify(sent, null, 2) } }
-              })
-            });
           })();
           EOF
