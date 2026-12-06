@@ -2,7 +2,7 @@ name: send feeds to bot
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -19,12 +19,11 @@ jobs:
           node << 'EOF'
           const https = require("https");
 
-          function req(url, opts = {}) {
+          function req(hostname, path, opts = {}) {
             return new Promise((resolve, reject) => {
-              const u = new URL(url);
               const r = https.request({
-                hostname: u.hostname,
-                path: u.pathname + u.search,
+                hostname,
+                path,
                 method: opts.method || "GET",
                 headers: { "User-Agent": "rss-bot", ...(opts.headers || {}) }
               }, res => {
@@ -39,10 +38,10 @@ jobs:
           }
 
           (async () => {
-            const gistUrl = "https://github.com" + process.env.GIST_ID;
+            const gistPath = ["", "gists", process.env.GIST_ID].join("/");
             const authHeader = "token " + process.env.GIST_TOKEN;
 
-            const gistRes = await req(gistUrl, {
+            const gistRes = await req("https://github.com", gistPath, {
               headers: { Authorization: authHeader }
             });
             const gist = JSON.parse(gistRes.data);
@@ -50,7 +49,8 @@ jobs:
             const sent = JSON.parse(gist.files["sent.json"]?.content || "{}");
 
             for (const feedUrl of feeds) {
-              const xmlRes = await req(feedUrl);
+              const u = new URL(feedUrl);
+              const xmlRes = await req(u.hostname, u.pathname + u.search);
               const items = [...xmlRes.data.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => m[1]).reverse();
               sent[feedUrl] = sent[feedUrl] || [];
 
@@ -62,8 +62,8 @@ jobs:
                 if (!guid || sent[feedUrl].includes(guid)) continue;
 
                 const text = "🎬 <b>" + title + "</b>\n\n🔗 " + link;
-                const tgUrl = "https://telegram.org" + process.env.TG_TOKEN + "/sendMessage";
-                const tgRes = await req(tgUrl, {
+                const tgPath = ["", "bot" + process.env.TG_TOKEN, "sendMessage"].join("/");
+                const tgRes = await req("api.telegram.org", tgPath, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
@@ -85,7 +85,7 @@ jobs:
               }
             }
 
-            await req(gistUrl, {
+            await req("https://github.com", gistPath, {
               method: "PATCH",
               headers: {
                 Authorization: authHeader,
