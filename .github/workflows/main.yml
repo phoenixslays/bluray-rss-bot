@@ -39,10 +39,15 @@ jobs:
           }
 
           (async () => {
+            const tgToken = (process.env.TG_TOKEN || "").trim();
+            const tgChatId = (process.env.TG_CHAT_ID || "").trim();
+            const gistId = (process.env.GIST_ID || "").trim();
+            const gistToken = (process.env.GIST_TOKEN || "").trim();
+
             const apiHost = ["api", "github", "com"].join(".");
             const tgHost = ["api", "telegram", "org"].join(".");
-            const gistPath = ["", "gists", process.env.GIST_ID].join("/");
-            const authHeader = "token " + process.env.GIST_TOKEN;
+            const gistPath = ["", "gists", gistId].join("/");
+            const authHeader = "token " + gistToken;
 
             const gistRes = await req(apiHost, gistPath, {
               headers: { Authorization: authHeader }
@@ -65,12 +70,12 @@ jobs:
                 if (!guid || sent[feedUrl].includes(guid)) continue;
 
                 const text = "🎬 <b>" + title + "</b>\n\n🔗 " + link;
-                const tgPath = ["", "bot" + process.env.TG_TOKEN, "sendMessage"].join("/");
+                const tgPath = ["", "bot" + tgToken, "sendMessage"].join("/");
                 const tgRes = await req(tgHost, tgPath, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
-                    chat_id: process.env.TG_CHAT_ID,
+                    chat_id: tgChatId,
                     text,
                     parse_mode: "HTML"
                   })
